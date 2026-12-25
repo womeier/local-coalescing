@@ -22,8 +22,11 @@ just sha_check  # sha.wasm + compare_output.py
 
 ### Correctness
 The function `coalesce_module` applies local-coalescing to every function in the module.
-Calling any function on the optimized module behaves exactly as calling the
-same function on the original.
+Under the two assumptions below, each call has the same set of observable
+terminal outcomes before and after optimization. For the same arguments and
+initial host state, both sides can reach exactly the same combinations of
+result (value stack or trap), final host state, and visible store contents.
+The theorem makes no claim about divergence.
 
 This composes with CertiRocq's [`toplevel_theorem.v`](https://github.com/CertiRocq/certirocq/blob/main/theories/CodegenWasm/toplevel_theorem.v),
 whose `LambdaANF_Wasm_related` runs the program from `Build_frame [] (f_inst fr)` after `instantiate`.
@@ -32,22 +35,20 @@ The main statement is `coalesce_module_correct` in [`theories/toplevel_correct.v
 it proves the specification [`theories/toplevel_spec.v`](./theories/toplevel_spec.v):
 
 ```coq
+Definition observe_store (s : store_record) :=
+  (s_tables s, s_mems s, s_globals s, s_elems s, s_datas s).
+
+Definition behavior s f a vs hs hs' res obs : Prop :=
+  terminal res /\
+  exists s',
+    reduce_trans (hs, s, f, v_to_e_list vs ++ [AI_invoke a])
+                 (hs', s', f, res) /\
+    observe_store s' = obs.
+
 Definition call_equiv (s s_opt : store_record) (f f_opt : frame) : Prop :=
-  forall a vs hs hs' res,
-    terminal res ->
-    (forall s',
-       reduce_trans (hs, s, f, v_to_e_list vs ++ [AI_invoke a]) (hs', s', f, res) ->
-       exists s_opt',
-         reduce_trans (hs, s_opt, f_opt, v_to_e_list vs ++ [AI_invoke a])
-                      (hs', s_opt', f_opt, res)
-         /\ store_visible_eq s' s_opt')
-    /\
-    (forall s_opt',
-       reduce_trans (hs, s_opt, f_opt, v_to_e_list vs ++ [AI_invoke a])
-                    (hs', s_opt', f_opt, res) ->
-       exists s',
-         reduce_trans (hs, s, f, v_to_e_list vs ++ [AI_invoke a]) (hs', s', f, res)
-         /\ store_visible_eq s' s_opt').
+  forall a vs hs hs' res obs,
+    behavior s f a vs hs hs' res obs <->
+    behavior s_opt f_opt a vs hs hs' res obs.
 
 Definition coalesce_module_correct_statement : Prop :=
   host_ignores_code ->
@@ -58,6 +59,10 @@ Definition coalesce_module_correct_statement : Prop :=
       instantiate s (coalesce_module m) v_imps (s_end_opt, f_opt, bes_opt) /\
       call_equiv s_end s_end_opt f f_opt.
 ```
+
+Sharing `obs` lets the final stores differ in function code only.
+`call_equiv_iff` proves this formulation equivalent to matching each terminal
+run in either direction with a run whose final store satisfies `store_visible_eq`.
 
 - **`host_ignores_code`** - a call to an imported host function neither reads
   the code section nor changes it. `host_application` is an arbitrary *relation*
