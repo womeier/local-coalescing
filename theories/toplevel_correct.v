@@ -76,10 +76,8 @@ Context `{hfc : host_function_class} `{memory : BlockUpdateMemory} `{ho : host}.
 Lemma store_rel_shape : forall s s_opt,
   store_rel s s_opt -> s_opt = with_funcs s (s_funcs s_opt).
 Proof.
-  intros s s_opt [_ [Ht [Hm [Hg [He Hd]]]]].
-  unfold with_funcs.
-  rewrite Ht. rewrite Hm. rewrite Hg. rewrite He. rewrite Hd.
-  destruct s_opt. reflexivity.
+  intros s s_opt [_ Hobs]. destruct s, s_opt.
+  simpl in Hobs. injection Hobs. intros. subst. reflexivity.
 Qed.
 
 Ltac wf_proj := cbn [s_funcs s_tables s_mems s_globals s_elems s_datas] in *.
@@ -206,7 +204,7 @@ Lemma store_rel_keep : forall s fs s',
 Proof.
   intros s fs s' [Hf _] Heq. split.
   - cbn [s_funcs]. rewrite Heq. exact Hf.
-  - repeat split; reflexivity.
+  - reflexivity.
 Qed.
 
 (* Ltac defined inside a Section does not survive it, so this is the
@@ -333,44 +331,6 @@ Ltac wf_none :=
         | apply smem_store_vec_lane_none_wf; eassumption
         | apply smem_grow_none_wf; eassumption ].
 
-Ltac sim_plain_store :=
-  match goal with
-  | Hrel : rel_es _ _ _ ?eo |- _ =>
-      apply rel_es_plain_inv in Hrel; [ subst eo | solve [plain_solve] ]
-  end;
-  match goal with
-  | Hfr : frames_agree _ _ _ _ |- _ =>
-      let Hinst := fresh "Hinst" in
-      pose proof (proj1 Hfr) as Hinst;
-      do 3 eexists; split; [| split; [| split]];
-      [ econstructor; rewrite <- ? Hinst;
-        first [ eassumption | reflexivity | wf_none ]
-      | eassumption
-      | apply rel_es_plain; solve [plain_solve]
-      | refine (frames_agree_sub _ _ _ _ _ _ Hfr); live_sub_solve ]
-  end.
-
-(* econstructor commits to the first constructor whose conclusion
-   unifies, and with the successor list still an evar the *_success rule
-   always unifies before its *_failure sibling.  So the failure rules
-   have to be named. *)
-Ltac sim_plain_rule R :=
-  match goal with
-  | Hrel : rel_es _ _ _ ?eo |- _ =>
-      apply rel_es_plain_inv in Hrel; [ subst eo | solve [plain_solve] ]
-  end;
-  match goal with
-  | Hfr : frames_agree _ _ _ _ |- _ =>
-      let Hinst := fresh "Hinst" in
-      pose proof (proj1 Hfr) as Hinst;
-      do 3 eexists; split; [| split; [| split]];
-      [ eapply R; rewrite <- ? Hinst;
-        first [ eassumption | reflexivity | wf_none ]
-      | eassumption
-      | apply rel_es_plain; solve [plain_solve]
-      | refine (frames_agree_sub _ _ _ _ _ _ Hfr); live_sub_solve ]
-  end.
-
 Ltac sim_get_store :=
   match goal with
   | Hst : store_rel ?s (with_funcs ?s ?fs) |- _ =>
@@ -396,35 +356,35 @@ Ltac sim_set_store :=
       split; [exact Hr | split; [exact Hst | split; [exact Hr1 | exact Hr2]]]
   end.
 
-(* A rule that writes the store: the optimized side runs the same
-   operation on the same visible sections, and the successor stores are
-   related because the operation leaves s_funcs alone. *)
-Ltac sim_storeop R Lwf Lkf :=
-  match goal with
-  | Hrel : rel_es _ _ _ ?eo |- _ =>
-      apply rel_es_plain_inv in Hrel; [ subst eo | solve [plain_solve] ]
-  end;
-  match goal with
-  | Hst : store_rel ?s (with_funcs ?s ?fs), Hfr : frames_agree _ _ _ _ |- _ =>
-      let Hinst := fresh "Hinst" in
-      pose proof (proj1 Hfr) as Hinst;
-      do 3 eexists; split; [| split; [| split]];
-      [ eapply R; rewrite <- ? Hinst;
-        first [ apply Lwf; eassumption | eassumption | reflexivity ]
-      | eapply store_rel_keep; [ exact Hst | eapply Lkf; eassumption ]
-      | apply rel_es_plain; solve [plain_solve]
-      | refine (frames_agree_sub _ _ _ _ _ _ Hfr); live_sub_solve ]
-  end.
-
 (* [return_call_indirect] is proved from a nested call_indirect step, so
    that step has to be replayed on the optimized store as well.  Unlike
    the plain call, call_indirect reads s_funcs -- for the type check --
    so the replay needs the store relation.  These are
    coalesce_locals_correct.v's transports with that one side condition
    routed through funcinst_rel. *)
-Lemma reduce_call_indirect_success_wf :
+Definition preserves_func_types (s t : store_record) : Prop :=
+  forall a fi, lookup_N (s_funcs s) a = Some fi ->
+    exists fi', lookup_N (s_funcs t) a = Some fi' /\ cl_type fi' = cl_type fi.
+
+Lemma store_rel_types : forall s t,
+  store_rel s t -> preserves_func_types s t.
+Proof.
+  intros s t Hst a fi Hlk.
+  destruct (store_rel_lookup _ _ _ _ Hst Hlk) as [fi' [Hlook Hfi]].
+  exists fi'. split; [exact Hlook | exact (funcinst_rel_type _ _ Hfi)].
+Qed.
+
+Lemma store_rel_types_bwd : forall s t,
+  store_rel s t -> preserves_func_types t s.
+Proof.
+  intros s t Hst a fi Hlk.
+  destruct (store_rel_lookup_bwd _ _ _ _ Hst Hlk) as [fi' [Hlook Hfi]].
+  exists fi'. split; [exact Hlook | symmetry; exact (funcinst_rel_type _ _ Hfi)].
+Qed.
+
+Lemma reduce_call_indirect_success_types :
   forall hs s fs f v x y a f_src,
-    store_rel s (with_funcs s fs) ->
+    preserves_func_types s (with_funcs s fs) ->
     reduce hs s f [v_to_e v; AI_basic (BI_call_indirect x y)] hs s f [AI_invoke a] ->
     f_inst f_src = f_inst f ->
     reduce hs (with_funcs s fs) f_src
@@ -439,11 +399,11 @@ Proof.
   induction Hred; intros Hst f_src Hinst; try (inversion He); try (discriminate He').
   - apply r_simple. rewrite He in H. exact H.
   - subst x0 y0.
-    destruct (store_rel_lookup _ _ _ _ Hst H0) as [cl_o [Hlk Hfi]].
+    destruct (Hst _ _ H0) as [cl_o [Hlk Htype]].
     eapply r_call_indirect_success;
       [ rewrite <- Hinst in H; exact H
       | exact Hlk
-      | rewrite <- Hinst in H1; rewrite (funcinst_rel_type _ _ Hfi); exact H1 ].
+      | rewrite <- Hinst in H1; rewrite Htype; exact H1 ].
   - assert (Hin : In (AI_invoke a0) [v_to_e v; AI_basic (BI_call_indirect x y)]).
     { rewrite <- He. apply in_or_app. right. left. reflexivity. }
     simpl in Hin.
@@ -462,9 +422,22 @@ Proof.
     subst. eapply IHHred; [reflexivity | reflexivity | exact Hst | exact Hinst].
 Qed.
 
-Lemma reduce_call_indirect_failure_wf :
-  forall hs s fs f v x y f_src,
+Lemma reduce_call_indirect_success_wf :
+  forall hs s fs f v x y a f_src,
     store_rel s (with_funcs s fs) ->
+    reduce hs s f [v_to_e v; AI_basic (BI_call_indirect x y)] hs s f [AI_invoke a] ->
+    f_inst f_src = f_inst f ->
+    reduce hs (with_funcs s fs) f_src
+             [v_to_e v; AI_basic (BI_call_indirect x y)]
+           hs (with_funcs s fs) f_src [AI_invoke a].
+Proof.
+  intros. eapply reduce_call_indirect_success_types;
+    [ apply store_rel_types; assumption | eassumption | assumption ].
+Qed.
+
+Lemma reduce_call_indirect_failure_types :
+  forall hs s fs f v x y f_src,
+    preserves_func_types s (with_funcs s fs) ->
     reduce hs s f [v_to_e v; AI_basic (BI_call_indirect x y)] hs s f [AI_trap] ->
     f_inst f_src = f_inst f ->
     reduce hs (with_funcs s fs) f_src
@@ -479,11 +452,11 @@ Proof.
   induction Hred; intros Hst f_src Hinst; try (inversion He); try (discriminate He').
   - apply r_simple. rewrite He in H. exact H.
   - subst x0 y0.
-    destruct (store_rel_lookup _ _ _ _ Hst H0) as [cl_o [Hlk Hfi]].
+    destruct (Hst _ _ H0) as [cl_o [Hlk Htype]].
     eapply r_call_indirect_failure_mismatch;
       [ rewrite <- Hinst in H; exact H
       | exact Hlk
-      | rewrite <- Hinst in H1; rewrite (funcinst_rel_type _ _ Hfi); exact H1 ].
+      | rewrite <- Hinst in H1; rewrite Htype; exact H1 ].
   - subst x0 y0. eapply r_call_indirect_failure_bound;
       rewrite <- Hinst in H; exact H.
   - subst x0 y0. eapply r_call_indirect_failure_null_ref;
@@ -513,6 +486,100 @@ Proof.
     subst. eapply IHHred; [reflexivity | reflexivity | exact Hst | exact Hinst].
 Qed.
 
+Lemma reduce_call_indirect_failure_wf :
+  forall hs s fs f v x y f_src,
+    store_rel s (with_funcs s fs) ->
+    reduce hs s f [v_to_e v; AI_basic (BI_call_indirect x y)] hs s f [AI_trap] ->
+    f_inst f_src = f_inst f ->
+    reduce hs (with_funcs s fs) f_src
+             [v_to_e v; AI_basic (BI_call_indirect x y)]
+           hs (with_funcs s fs) f_src [AI_trap].
+Proof.
+  intros. eapply reduce_call_indirect_failure_types;
+    [ apply store_rel_types; assumption | eassumption | assumption ].
+Qed.
+
+(* Plain instructions have identical syntax after inversion. Orient the
+   instance equality from the replay frame to the stepping frame, so the
+   same rule premises work in both directions. *)
+Ltac replay_read Hinst rule :=
+  rule; rewrite ?Hinst; first [eassumption | reflexivity | wf_none].
+
+Ltac replay_plain Hinst :=
+  (* With an unknown successor, econstructor picks success first. *)
+  first [ replay_read Hinst ltac:(econstructor)
+        | replay_read Hinst ltac:(eapply r_table_get_failure)
+        | replay_read Hinst ltac:(eapply r_table_set_failure)
+        | replay_read Hinst ltac:(eapply r_table_grow_failure)
+        | replay_read Hinst ltac:(eapply r_load_failure)
+        | replay_read Hinst ltac:(eapply r_load_packed_failure)
+        | replay_read Hinst ltac:(eapply r_load_vec_failure)
+        | replay_read Hinst ltac:(eapply r_load_vec_lane_failure)
+        | replay_read Hinst ltac:(eapply r_store_failure)
+        | replay_read Hinst ltac:(eapply r_store_packed_failure)
+        | replay_read Hinst ltac:(eapply r_store_vec_failure)
+        | replay_read Hinst ltac:(eapply r_store_vec_lane_failure)
+        | replay_read Hinst ltac:(eapply r_memory_grow_failure)
+        ].
+
+(* Both the successful type check and a mismatch depend only on cl_type. *)
+Ltac replay_indirect Hinst types Hst rule :=
+  match goal with
+  | Hlookup : lookup_N (s_funcs _) _ = Some _ |- _ =>
+      let Hlk := fresh in let Htype := fresh in
+      destruct (types _ _ Hst _ _ Hlookup) as [? [Hlk Htype]];
+      eapply rule;
+        [ rewrite Hinst; eassumption | exact Hlk | rewrite Hinst; rewrite Htype; eassumption ]
+  end.
+
+Ltac replay_call Hinst types Hst :=
+  first [ replay_indirect Hinst types Hst r_call_indirect_success
+        | replay_indirect Hinst types Hst r_call_indirect_failure_mismatch
+        | apply r_return_call; eapply reduce_call_transport;
+            [ eassumption | exact Hinst ]
+        | apply r_return_call_indirect_success; eapply reduce_call_indirect_success_types;
+            [ apply types; exact Hst | eassumption | exact Hinst ]
+        | apply r_return_call_indirect_failure; eapply reduce_call_indirect_failure_types;
+            [ apply types; exact Hst | eassumption | exact Hinst ] ].
+
+Ltac replay_write Hinst keep Hst rule transport unchanged :=
+  split;
+  [ eapply rule; rewrite ?Hinst;
+    first [apply transport; eassumption | eassumption | reflexivity]
+  | split; [eapply keep; [exact Hst | eapply unchanged; eassumption] |] ].
+
+Ltac sim_plain_cases inv other Hrel Hfr Hst inst keep types :=
+  let Hinst := fresh "Hinst" in
+  pose proof inst as Hinst;
+  apply inv in Hrel; [subst other | solve [plain_solve]];
+  do 3 eexists;
+  first [ split; [first [replay_plain Hinst | replay_call Hinst types Hst]
+                  | split; [exact Hst |]]
+        | replay_write Hinst keep Hst r_global_set
+            supdate_glob_with_funcs supdate_glob_keeps_funcs
+        | replay_write Hinst keep Hst r_table_set_success
+            stab_update_with_funcs stab_update_keeps_funcs
+        | replay_write Hinst keep Hst r_table_grow_success
+            stab_grow_with_funcs stab_grow_keeps_funcs
+        | replay_write Hinst keep Hst r_elem_drop
+            selem_drop_with_funcs selem_drop_keeps_funcs
+        | replay_write Hinst keep Hst r_data_drop
+            sdata_drop_with_funcs sdata_drop_keeps_funcs
+        | replay_write Hinst keep Hst r_store_success
+            smem_store_with_funcs smem_store_keeps_funcs
+        | replay_write Hinst keep Hst r_store_packed_success
+            smem_store_packed_with_funcs smem_store_packed_keeps_funcs
+        | replay_write Hinst keep Hst r_store_vec_success
+            smem_store_vec_with_funcs smem_store_vec_keeps_funcs
+        | replay_write Hinst keep Hst r_store_vec_lane_success
+            smem_store_vec_lane_with_funcs smem_store_vec_lane_keeps_funcs
+        | replay_write Hinst keep Hst r_memory_grow_success
+            smem_grow_with_funcs smem_grow_keeps_funcs
+        ];
+  split;
+  [ apply rel_es_plain; solve [plain_solve]
+  | refine (frames_agree_sub _ _ _ _ _ _ Hfr); live_sub_solve ].
+
 Lemma sim_step_store_wf : forall hs s f es hs' s' f' es',
   reduce hs s f es hs' s' f' es' ->
   host_ok ->
@@ -528,41 +595,10 @@ Lemma sim_step_store_wf : forall hs s f es hs' s' f' es',
 Proof.
   intros hs s f es hs' s' f' es' Hred Hhost.
   induction Hred; intros fs phi K f_o es_o Hst Hrel Hfr.
-  all: try (solve [ sim_plain_store ]).
-  all: try (solve [ sim_get_store ]).
-  all: try (solve [ sim_set_store ]).
-  all: try (solve [ sim_plain_rule r_table_get_failure ]).
-  all: try (solve [ sim_plain_rule r_table_set_failure ]).
-  all: try (solve [ sim_plain_rule r_table_grow_failure ]).
-  all: try (solve [ sim_plain_rule r_load_failure ]).
-  all: try (solve [ sim_plain_rule r_load_packed_failure ]).
-  all: try (solve [ sim_plain_rule r_load_vec_failure ]).
-  all: try (solve [ sim_plain_rule r_load_vec_lane_failure ]).
-  all: try (solve [ sim_plain_rule r_store_failure ]).
-  all: try (solve [ sim_plain_rule r_store_packed_failure ]).
-  all: try (solve [ sim_plain_rule r_store_vec_failure ]).
-  all: try (solve [ sim_plain_rule r_store_vec_lane_failure ]).
-  all: try (solve [ sim_plain_rule r_memory_grow_failure ]).
-  all: try (solve [ sim_storeop r_global_set supdate_glob_with_funcs
-                                supdate_glob_keeps_funcs ]).
-  all: try (solve [ sim_storeop r_table_set_success stab_update_with_funcs
-                                stab_update_keeps_funcs ]).
-  all: try (solve [ sim_storeop r_table_grow_success stab_grow_with_funcs
-                                stab_grow_keeps_funcs ]).
-  all: try (solve [ sim_storeop r_elem_drop selem_drop_with_funcs
-                                selem_drop_keeps_funcs ]).
-  all: try (solve [ sim_storeop r_data_drop sdata_drop_with_funcs
-                                sdata_drop_keeps_funcs ]).
-  all: try (solve [ sim_storeop r_store_success smem_store_with_funcs
-                                smem_store_keeps_funcs ]).
-  all: try (solve [ sim_storeop r_store_packed_success smem_store_packed_with_funcs
-                                smem_store_packed_keeps_funcs ]).
-  all: try (solve [ sim_storeop r_store_vec_success smem_store_vec_with_funcs
-                                smem_store_vec_keeps_funcs ]).
-  all: try (solve [ sim_storeop r_store_vec_lane_success smem_store_vec_lane_with_funcs
-                                smem_store_vec_lane_keeps_funcs ]).
-  all: try (solve [ sim_storeop r_memory_grow_success smem_grow_with_funcs
-                                smem_grow_keeps_funcs ]).
+  all: try solve [sim_plain_cases rel_es_plain_inv es_o Hrel Hfr Hst
+                    (eq_sym (proj1 Hfr)) store_rel_keep store_rel_types].
+  all: try solve [sim_get_store].
+  all: try solve [sim_set_store].
   { (* r_simple *)
     destruct (sim_simple _ _ H phi K es_o Hrel) as [es_o' [Hrs [Hrel' Hsub]]].
     exists (with_funcs s fs), f_o, es_o'. split; [| split; [| split]].
@@ -656,65 +692,6 @@ Proof.
       rewrite bi_live_loop in Hl.
       destruct Hl as [H' | [_ [H' | H']]];
         [ left; exact H' | left; exact H' | right; exact H' ].
-  }
-  { (* r_call_indirect_success: the type check reads s_funcs, and
-       funcinst_rel keeps cl_type fixed *)
-    apply rel_es_plain_inv in Hrel; [| solve [plain_solve] ]. subst es_o.
-    pose proof (proj1 Hfr) as Hinst.
-    destruct (store_rel_lookup _ _ _ _ Hst H0) as [cl_o [Hlk Hfi]].
-    exists (with_funcs s fs). eexists. eexists. split; [| split; [| split]].
-    - eapply r_call_indirect_success.
-      + rewrite <- Hinst. exact H.
-      + exact Hlk.
-      + rewrite <- Hinst. rewrite (funcinst_rel_type _ _ Hfi). exact H1.
-    - exact Hst.
-    - apply rel_es_plain. solve [plain_solve].
-    - refine (frames_agree_sub _ _ _ _ _ _ Hfr); live_sub_solve.
-  }
-  { (* r_call_indirect_failure_mismatch *)
-    apply rel_es_plain_inv in Hrel; [| solve [plain_solve] ]. subst es_o.
-    pose proof (proj1 Hfr) as Hinst.
-    destruct (store_rel_lookup _ _ _ _ Hst H0) as [cl_o [Hlk Hfi]].
-    exists (with_funcs s fs). eexists. eexists. split; [| split; [| split]].
-    - eapply r_call_indirect_failure_mismatch.
-      + rewrite <- Hinst. exact H.
-      + exact Hlk.
-      + rewrite <- Hinst. rewrite (funcinst_rel_type _ _ Hfi). exact H1.
-    - exact Hst.
-    - apply rel_es_plain. solve [plain_solve].
-    - refine (frames_agree_sub _ _ _ _ _ _ Hfr); live_sub_solve.
-  }
-  { (* r_return_call *)
-    apply rel_es_plain_inv in Hrel; [| solve [plain_solve] ]. subst es_o.
-    pose proof (proj1 Hfr) as Hinst.
-    exists (with_funcs s fs). eexists. eexists. split; [| split; [| split]].
-    - apply r_return_call. eapply reduce_call_transport;
-        [ exact Hred | symmetry; exact Hinst ].
-    - exact Hst.
-    - apply rel_es_plain. solve [plain_solve].
-    - refine (frames_agree_sub _ _ _ _ _ _ Hfr); live_sub_solve.
-  }
-  { (* r_return_call_indirect_success *)
-    apply rel_es_plain_inv in Hrel; [| solve [plain_solve] ]. subst es_o.
-    pose proof (proj1 Hfr) as Hinst.
-    exists (with_funcs s fs). eexists. eexists. split; [| split; [| split]].
-    - apply r_return_call_indirect_success.
-      eapply reduce_call_indirect_success_wf;
-        [ exact Hst | exact Hred | symmetry; exact Hinst ].
-    - exact Hst.
-    - apply rel_es_plain. solve [plain_solve].
-    - refine (frames_agree_sub _ _ _ _ _ _ Hfr); live_sub_solve.
-  }
-  { (* r_return_call_indirect_failure *)
-    apply rel_es_plain_inv in Hrel; [| solve [plain_solve] ]. subst es_o.
-    pose proof (proj1 Hfr) as Hinst.
-    exists (with_funcs s fs). eexists. eexists. split; [| split; [| split]].
-    - apply r_return_call_indirect_failure.
-      eapply reduce_call_indirect_failure_wf;
-        [ exact Hst | exact Hred | symmetry; exact Hinst ].
-    - exact Hst.
-    - apply rel_es_plain. solve [plain_solve].
-    - refine (frames_agree_sub _ _ _ _ _ _ Hfr); live_sub_solve.
   }
   { (* r_invoke_native: the case the whole exercise is for.  The source
        enters [code]; the optimized side enters the [code_opt] that
@@ -1407,9 +1384,7 @@ Qed.
 Lemma store_rel_shape_l : forall s s_opt,
   store_rel s s_opt -> with_funcs s_opt (s_funcs s) = s.
 Proof.
-  intros s s_opt [_ [Ht [Hm [Hg [He Hd]]]]].
-  unfold with_funcs.
-  rewrite <- Ht. rewrite <- Hm. rewrite <- Hg. rewrite <- He. rewrite <- Hd.
+  intros s s_opt Hrel. rewrite (store_rel_shape _ _ Hrel).
   destruct s. reflexivity.
 Qed.
 
@@ -1421,67 +1396,9 @@ Lemma store_rel_keep_bwd : forall s_opt fs s_opt',
 Proof.
   intros s_opt fs s_opt' [Hf _] Heq. split.
   - cbn [s_funcs] in *. rewrite Heq. exact Hf.
-  - repeat split; reflexivity.
+  - reflexivity.
 Qed.
 
-(* The tactic families, mirrored.  The one systematic difference is the
-   direction of the instance rewrite: [frames_agree] states
-   [f_inst f = f_inst f_o], and the goal is now the *source* step, so it
-   is the left-hand side that needs replacing. *)
-Ltac sim_plain_bwd :=
-  match goal with
-  | Hrel : rel_es _ _ ?e _ |- _ =>
-      apply rel_es_plain_inv_r in Hrel; [ subst e | solve [plain_solve] ]
-  end;
-  match goal with
-  | Hfr : frames_agree _ _ _ _ |- _ =>
-      let Hinst := fresh "Hinst" in
-      pose proof (proj1 Hfr) as Hinst;
-      do 3 eexists; split; [| split; [| split]];
-      [ econstructor; rewrite ? Hinst;
-        first [ eassumption | reflexivity | wf_none ]
-      | eassumption
-      | apply rel_es_plain; solve [plain_solve]
-      | refine (frames_agree_sub _ _ _ _ _ _ Hfr); live_sub_solve ]
-  end.
-
-Ltac sim_plain_rule_bwd R :=
-  match goal with
-  | Hrel : rel_es _ _ ?e _ |- _ =>
-      apply rel_es_plain_inv_r in Hrel; [ subst e | solve [plain_solve] ]
-  end;
-  match goal with
-  | Hfr : frames_agree _ _ _ _ |- _ =>
-      let Hinst := fresh "Hinst" in
-      pose proof (proj1 Hfr) as Hinst;
-      do 3 eexists; split; [| split; [| split]];
-      [ eapply R; rewrite ? Hinst;
-        first [ eassumption | reflexivity | wf_none ]
-      | eassumption
-      | apply rel_es_plain; solve [plain_solve]
-      | refine (frames_agree_sub _ _ _ _ _ _ Hfr); live_sub_solve ]
-  end.
-
-Ltac sim_storeop_bwd R Lwf Lkf :=
-  match goal with
-  | Hrel : rel_es _ _ ?e _ |- _ =>
-      apply rel_es_plain_inv_r in Hrel; [ subst e | solve [plain_solve] ]
-  end;
-  match goal with
-  | Hst : store_rel (with_funcs _ _) _, Hfr : frames_agree _ _ _ _ |- _ =>
-      let Hinst := fresh "Hinst" in
-      pose proof (proj1 Hfr) as Hinst;
-      do 3 eexists; split; [| split; [| split]];
-      [ eapply R; rewrite ? Hinst;
-        first [ apply Lwf; eassumption | eassumption | reflexivity ]
-      | eapply store_rel_keep_bwd; [ exact Hst | eapply Lkf; eassumption ]
-      | apply rel_es_plain; solve [plain_solve]
-      | refine (frames_agree_sub _ _ _ _ _ _ Hfr); live_sub_solve ]
-  end.
-
-(* The call_indirect replays, from the optimized side.  Same scripts as
-   [reduce_call_indirect_success_wf] and its failure sibling with the
-   store lookup read backwards. *)
 Lemma reduce_call_indirect_success_bwd :
   forall hs s_opt fs f_o v x y a f,
     store_rel (with_funcs s_opt fs) s_opt ->
@@ -1492,35 +1409,8 @@ Lemma reduce_call_indirect_success_bwd :
              [v_to_e v; AI_basic (BI_call_indirect x y)]
            hs (with_funcs s_opt fs) f [AI_invoke a].
 Proof.
-  intros hs s_opt fs f_o v x y a f Hst Hred.
-  revert f.
-  remember [v_to_e v; AI_basic (BI_call_indirect x y)] as e eqn:He.
-  remember [AI_invoke a] as e' eqn:He'.
-  revert Hst.
-  induction Hred; intros Hst f_src Hinst; try (inversion He); try (discriminate He').
-  - apply r_simple. rewrite He in H. exact H.
-  - subst x0 y0.
-    destruct (store_rel_lookup_bwd _ _ _ _ Hst H0) as [cl_s [Hlk Hfi]].
-    eapply r_call_indirect_success;
-      [ rewrite Hinst; exact H
-      | exact Hlk
-      | rewrite Hinst; rewrite <- (funcinst_rel_type _ _ Hfi); exact H1 ].
-  - assert (Hin : In (AI_invoke a0) [v_to_e v; AI_basic (BI_call_indirect x y)]).
-    { rewrite <- He. apply in_or_app. right. left. reflexivity. }
-    simpl in Hin.
-    destruct Hin as [Hv | Hinv].
-    + destruct v as [n1 | vv | r1]; simpl in Hv; try discriminate Hv;
-      destruct r1 as [t | fa | ea]; simpl in Hv; discriminate Hv.
-    + destruct Hinv as [Hv2 | Habs]; [discriminate Hv2 | exfalso; exact Habs].
-  - rewrite He in H. rewrite He' in H0.
-    assert (Hfill : es = [v_to_e v; AI_basic (BI_call_indirect x y)]
-                    /\ es' = [AI_invoke a]).
-    { eapply lfill_singleton_invert; [exact H | exact H0 | | ].
-      { intro Hm. destruct v as [vn | vv | r]; compute in Hm; try discriminate Hm.
-        destruct r as [t | fa | ea]; compute in Hm; discriminate Hm. }
-      { intro Hc. cbv in Hc. discriminate Hc. } }
-    destruct Hfill as [Hes Hes'].
-    subst. eapply IHHred; [reflexivity | reflexivity | exact Hst | exact Hinst].
+  intros. eapply reduce_call_indirect_success_types;
+    [ apply store_rel_types_bwd; assumption | eassumption | assumption ].
 Qed.
 
 Lemma reduce_call_indirect_failure_bwd :
@@ -1533,46 +1423,8 @@ Lemma reduce_call_indirect_failure_bwd :
              [v_to_e v; AI_basic (BI_call_indirect x y)]
            hs (with_funcs s_opt fs) f [AI_trap].
 Proof.
-  intros hs s_opt fs f_o v x y f Hst Hred.
-  revert f.
-  remember [v_to_e v; AI_basic (BI_call_indirect x y)] as e eqn:He.
-  remember [AI_trap] as e' eqn:He'.
-  revert Hst.
-  induction Hred; intros Hst f_src Hinst; try (inversion He); try (discriminate He').
-  - apply r_simple. rewrite He in H. exact H.
-  - subst x0 y0.
-    destruct (store_rel_lookup_bwd _ _ _ _ Hst H0) as [cl_s [Hlk Hfi]].
-    eapply r_call_indirect_failure_mismatch;
-      [ rewrite Hinst; exact H
-      | exact Hlk
-      | rewrite Hinst; rewrite <- (funcinst_rel_type _ _ Hfi); exact H1 ].
-  - subst x0 y0. eapply r_call_indirect_failure_bound;
-      rewrite Hinst; exact H.
-  - subst x0 y0. eapply r_call_indirect_failure_null_ref;
-      rewrite Hinst; exact H.
-  - assert (Hin : In (AI_invoke a) [v_to_e v; AI_basic (BI_call_indirect x y)]).
-    { rewrite <- He. apply in_or_app. right. left. reflexivity. }
-    simpl in Hin.
-    destruct Hin as [Hv | Hinv].
-    + destruct v as [n1 | vv | r1]; simpl in Hv; try discriminate Hv;
-      destruct r1 as [t | fa | ea]; simpl in Hv; discriminate Hv.
-    + destruct Hinv as [Hv2 | Habs]; [discriminate Hv2 | exfalso; exact Habs].
-  - assert (Hin : In (AI_invoke a) [v_to_e v; AI_basic (BI_call_indirect x y)]).
-    { rewrite <- He. apply in_or_app. right. left. reflexivity. }
-    simpl in Hin.
-    destruct Hin as [Hv | Hinv].
-    + destruct v as [n1 | vv | r1]; simpl in Hv; try discriminate Hv;
-      destruct r1 as [t | fa | ea]; simpl in Hv; discriminate Hv.
-    + destruct Hinv as [Hv2 | Habs]; [discriminate Hv2 | exfalso; exact Habs].
-  - rewrite He in H. rewrite He' in H0.
-    assert (Hfill : es = [v_to_e v; AI_basic (BI_call_indirect x y)]
-                    /\ es' = [AI_trap]).
-    { eapply lfill_singleton_invert; [exact H | exact H0 | | ].
-      { intro Hm. destruct v as [vn | vv | r]; compute in Hm; try discriminate Hm.
-        destruct r as [t | fa | ea]; compute in Hm; discriminate Hm. }
-      { intro Hc. cbv in Hc. discriminate Hc. } }
-    destruct Hfill as [Hes Hes'].
-    subst. eapply IHHred; [reflexivity | reflexivity | exact Hst | exact Hinst].
+  intros. eapply reduce_call_indirect_failure_types;
+    [ apply store_rel_types_bwd; assumption | eassumption | assumption ].
 Qed.
 
 Theorem sim_step_store_bwd_wf : forall hs s_opt f_o es_o hs' s_opt' f_o' es_o',
@@ -1590,41 +1442,8 @@ Theorem sim_step_store_bwd_wf : forall hs s_opt f_o es_o hs' s_opt' f_o' es_o',
 Proof.
   intros hs s_opt f_o es_o hs' s_opt' f_o' es_o' Hred Hhost.
   induction Hred; intros fs phi K f_s X Hst Hrel Hfr.
-  all: try (solve [ sim_plain_bwd ]).
-  all: try (solve [ sim_plain_rule_bwd r_table_get_failure ]).
-  all: try (solve [ sim_plain_rule_bwd r_table_set_failure ]).
-  all: try (solve [ sim_plain_rule_bwd r_table_grow_failure ]).
-  all: try (solve [ sim_plain_rule_bwd r_load_failure ]).
-  all: try (solve [ sim_plain_rule_bwd r_load_packed_failure ]).
-  all: try (solve [ sim_plain_rule_bwd r_load_vec_failure ]).
-  all: try (solve [ sim_plain_rule_bwd r_load_vec_lane_failure ]).
-  all: try (solve [ sim_plain_rule_bwd r_store_failure ]).
-  all: try (solve [ sim_plain_rule_bwd r_store_packed_failure ]).
-  all: try (solve [ sim_plain_rule_bwd r_store_vec_failure ]).
-  all: try (solve [ sim_plain_rule_bwd r_store_vec_lane_failure ]).
-  all: try (solve [ sim_plain_rule_bwd r_memory_grow_failure ]).
-  all: try (solve [ sim_storeop_bwd r_global_set supdate_glob_with_funcs
-                                    supdate_glob_keeps_funcs ]).
-  all: try (solve [ sim_storeop_bwd r_table_set_success stab_update_with_funcs
-                                    stab_update_keeps_funcs ]).
-  all: try (solve [ sim_storeop_bwd r_table_grow_success stab_grow_with_funcs
-                                    stab_grow_keeps_funcs ]).
-  all: try (solve [ sim_storeop_bwd r_elem_drop selem_drop_with_funcs
-                                    selem_drop_keeps_funcs ]).
-  all: try (solve [ sim_storeop_bwd r_data_drop sdata_drop_with_funcs
-                                    sdata_drop_keeps_funcs ]).
-  all: try (solve [ sim_storeop_bwd r_store_success smem_store_with_funcs
-                                    smem_store_keeps_funcs ]).
-  all: try (solve [ sim_storeop_bwd r_store_packed_success
-                                    smem_store_packed_with_funcs
-                                    smem_store_packed_keeps_funcs ]).
-  all: try (solve [ sim_storeop_bwd r_store_vec_success smem_store_vec_with_funcs
-                                    smem_store_vec_keeps_funcs ]).
-  all: try (solve [ sim_storeop_bwd r_store_vec_lane_success
-                                    smem_store_vec_lane_with_funcs
-                                    smem_store_vec_lane_keeps_funcs ]).
-  all: try (solve [ sim_storeop_bwd r_memory_grow_success smem_grow_with_funcs
-                                    smem_grow_keeps_funcs ]).
+  all: try solve [sim_plain_cases rel_es_plain_inv_r X Hrel Hfr Hst
+                    (proj1 Hfr) store_rel_keep_bwd store_rel_types_bwd].
   { (* r_simple *)
     destruct (sim_simple_bwd _ _ H phi K X Hrel) as [X' [Hrs [Hrel' Hsub]]].
     exists (with_funcs s fs), f_s, X'. split; [| split; [| split]].
@@ -1718,64 +1537,6 @@ Proof.
       rewrite bi_live_loop in Hl.
       destruct Hl as [H' | [_ [H' | H']]];
         [ left; exact H' | left; exact H' | right; exact H' ].
-  }
-  { (* r_call_indirect_success *)
-    apply rel_es_plain_inv_r in Hrel; [| solve [plain_solve] ]. subst X.
-    pose proof (proj1 Hfr) as Hinst.
-    destruct (store_rel_lookup_bwd _ _ _ _ Hst H0) as [cl_s [Hlk Hfi]].
-    exists (with_funcs s fs). eexists. eexists. split; [| split; [| split]].
-    - eapply r_call_indirect_success.
-      + rewrite Hinst. exact H.
-      + exact Hlk.
-      + rewrite Hinst. rewrite <- (funcinst_rel_type _ _ Hfi). exact H1.
-    - exact Hst.
-    - apply rel_es_plain. solve [plain_solve].
-    - refine (frames_agree_sub _ _ _ _ _ _ Hfr); live_sub_solve.
-  }
-  { (* r_call_indirect_failure_mismatch *)
-    apply rel_es_plain_inv_r in Hrel; [| solve [plain_solve] ]. subst X.
-    pose proof (proj1 Hfr) as Hinst.
-    destruct (store_rel_lookup_bwd _ _ _ _ Hst H0) as [cl_s [Hlk Hfi]].
-    exists (with_funcs s fs). eexists. eexists. split; [| split; [| split]].
-    - eapply r_call_indirect_failure_mismatch.
-      + rewrite Hinst. exact H.
-      + exact Hlk.
-      + rewrite Hinst. rewrite <- (funcinst_rel_type _ _ Hfi). exact H1.
-    - exact Hst.
-    - apply rel_es_plain. solve [plain_solve].
-    - refine (frames_agree_sub _ _ _ _ _ _ Hfr); live_sub_solve.
-  }
-  { (* r_return_call *)
-    apply rel_es_plain_inv_r in Hrel; [| solve [plain_solve] ]. subst X.
-    pose proof (proj1 Hfr) as Hinst.
-    exists (with_funcs s fs). eexists. eexists. split; [| split; [| split]].
-    - apply r_return_call. eapply reduce_call_transport;
-        [ exact Hred | exact Hinst ].
-    - exact Hst.
-    - apply rel_es_plain. solve [plain_solve].
-    - refine (frames_agree_sub _ _ _ _ _ _ Hfr); live_sub_solve.
-  }
-  { (* r_return_call_indirect_success *)
-    apply rel_es_plain_inv_r in Hrel; [| solve [plain_solve] ]. subst X.
-    pose proof (proj1 Hfr) as Hinst.
-    exists (with_funcs s fs). eexists. eexists. split; [| split; [| split]].
-    - apply r_return_call_indirect_success.
-      eapply reduce_call_indirect_success_bwd;
-        [ exact Hst | exact Hred | exact Hinst ].
-    - exact Hst.
-    - apply rel_es_plain. solve [plain_solve].
-    - refine (frames_agree_sub _ _ _ _ _ _ Hfr); live_sub_solve.
-  }
-  { (* r_return_call_indirect_failure *)
-    apply rel_es_plain_inv_r in Hrel; [| solve [plain_solve] ]. subst X.
-    pose proof (proj1 Hfr) as Hinst.
-    exists (with_funcs s fs). eexists. eexists. split; [| split; [| split]].
-    - apply r_return_call_indirect_failure.
-      eapply reduce_call_indirect_failure_bwd;
-        [ exact Hst | exact Hred | exact Hinst ].
-    - exact Hst.
-    - apply rel_es_plain. solve [plain_solve].
-    - refine (frames_agree_sub _ _ _ _ _ _ Hfr); live_sub_solve.
   }
   { (* r_invoke_native: the source enters the [code] that funcinst_rel
        hands back for the optimized [code_opt] the rule entered. *)
@@ -1953,9 +1714,7 @@ Proof.
 Qed.
 
 (* ── 4. Closure over reduce_trans ─────────────────────────────────
-   The same induction as [sim_trans], with [store_rel] threaded in
-   place of the [store_guarded] side condition.  Nothing new happens;
-   these are transcriptions once the single-step versions are in. *)
+   Instantiate one closure lemma with [sim_cfg_store] and its converse. *)
 
 Definition sim_cfg_store (phi : local_map) (K : N -> Prop)
     (c c_o : host_state * store_record * frame * list administrative_instruction)
@@ -1965,29 +1724,41 @@ Definition sim_cfg_store (phi : local_map) (K : N -> Prop)
   hs = hs_o /\ store_rel s s_o /\ rel_es phi K es es_o
   /\ frames_agree phi (live_ext es K) f f_o.
 
+(* Lift either orientation of a one-step simulation through finite runs. *)
+Lemma lift_simulation {A : Type} (step R : A -> A -> Prop) :
+  (forall x y, step x y -> forall u, R x u ->
+    exists v, step u v /\ R y v) ->
+  forall x y, Relation_Operators.clos_refl_trans A step x y ->
+  forall u, R x u ->
+    exists v, Relation_Operators.clos_refl_trans A step u v /\ R y v.
+Proof.
+  intros Hsim x y Hrun.
+  induction Hrun as [x y Hstep | x | x y z _ IHxy _ IHyz]; intros u Hu.
+  - destruct (Hsim x y Hstep u Hu) as [v [Huv Hv]].
+    exists v. split; [apply Relation_Operators.rt_step |]; assumption.
+  - exists u. split; [apply Relation_Operators.rt_refl | exact Hu].
+  - destruct (IHxy u Hu) as [v [Huv Hv]].
+    destruct (IHyz v Hv) as [w [Hvw Hw]].
+    exists w. split; [eapply Relation_Operators.rt_trans; eassumption | exact Hw].
+Qed.
+
 Theorem sim_trans_store : forall phi K,
   host_ok ->
   forall c c', reduce_trans c c' ->
     forall c_o, sim_cfg_store phi K c c_o ->
     exists c_o', reduce_trans c_o c_o' /\ sim_cfg_store phi K c' c_o'.
 Proof.
-  intros phi K Hhost c c' Hred.
-  induction Hred as [x y Hstep | x | x y z Hxy IHxy Hyz IHyz]; intros c_o Hsim.
-  - destruct x as [[[hs s] f] es]. destruct y as [[[hs' s'] f'] es'].
-    destruct c_o as [[[hs_o s_o] f_o] es_o].
-    destruct Hsim as [Hhs [Hst [Hrel Hfr]]]. subst hs_o.
-    simpl in Hstep.
-    destruct (sim_step_store _ _ _ _ _ _ _ _ Hstep Hhost s_o phi K f_o es_o
+  intros phi K Hhost.
+  apply (lift_simulation reduce_tuple (sim_cfg_store phi K)).
+  intros [[[hs s] f] es] [[[hs' s'] f'] es'] Hstep
+         [[[hs_o s_o] f_o] es_o] Hsim.
+  destruct Hsim as [Hhs [Hst [Hrel Hfr]]]. subst hs_o.
+  simpl in Hstep.
+  destruct (sim_step_store _ _ _ _ _ _ _ _ Hstep Hhost s_o phi K f_o es_o
                 Hst Hrel Hfr)
-      as [s_o' [f_o' [es_o' [Hstep_o [Hst' [Hrel' Hfr']]]]]].
-    exists (hs', s_o', f_o', es_o'). split.
-    + apply Relation_Operators.rt_step. simpl. exact Hstep_o.
-    + simpl. exact (conj eq_refl (conj Hst' (conj Hrel' Hfr'))).
-  - exists c_o. split; [apply Relation_Operators.rt_refl | exact Hsim].
-  - destruct (IHxy c_o Hsim) as [c_mid [Hfst Hsimmid]].
-    destruct (IHyz c_mid Hsimmid) as [c_o' [Hsnd Hsim']].
-    exists c_o'. split; [| exact Hsim'].
-    eapply Relation_Operators.rt_trans; [exact Hfst | exact Hsnd].
+    as [s_next [f_next [es_next [Hstep' Hsim']]]].
+  exists (hs', s_next, f_next, es_next). split; [exact Hstep' |].
+  split; [reflexivity | exact Hsim'].
 Qed.
 
 Theorem sim_trans_store_bwd : forall phi K,
@@ -1996,23 +1767,17 @@ Theorem sim_trans_store_bwd : forall phi K,
     forall c, sim_cfg_store phi K c c_o ->
     exists c', reduce_trans c c' /\ sim_cfg_store phi K c' c_o'.
 Proof.
-  intros phi K Hhost c_o c_o' Hred.
-  induction Hred as [x y Hstep | x | x y z Hxy IHxy Hyz IHyz]; intros c Hsim.
-  - destruct x as [[[hs s_o] f_o] es_o]. destruct y as [[[hs' s_o'] f_o'] es_o'].
-    destruct c as [[[hs_1 s] f] es].
-    destruct Hsim as [Hhs [Hst [Hrel Hfr]]]. subst hs_1.
-    simpl in Hstep.
-    destruct (sim_step_store_bwd _ _ _ _ _ _ _ _ Hstep Hhost s phi K f es
+  intros phi K Hhost.
+  apply (lift_simulation reduce_tuple (fun co c => sim_cfg_store phi K c co)).
+  intros [[[hs s_o] f_o] es_o] [[[hs' s_o'] f_o'] es_o'] Hstep
+         [[[hs_1 s] f] es] Hsim.
+  destruct Hsim as [Hhs [Hst [Hrel Hfr]]]. subst hs_1.
+  simpl in Hstep.
+  destruct (sim_step_store_bwd _ _ _ _ _ _ _ _ Hstep Hhost s phi K f es
                 Hst Hrel Hfr)
-      as [s' [f' [es' [Hstep_s [Hst' [Hrel' Hfr']]]]]].
-    exists (hs', s', f', es'). split.
-    + apply Relation_Operators.rt_step. simpl. exact Hstep_s.
-    + simpl. exact (conj eq_refl (conj Hst' (conj Hrel' Hfr'))).
-  - exists c. split; [apply Relation_Operators.rt_refl | exact Hsim].
-  - destruct (IHxy c Hsim) as [c_mid [Hfst Hsimmid]].
-    destruct (IHyz c_mid Hsimmid) as [c' [Hsnd Hsim']].
-    exists c'. split; [| exact Hsim'].
-    eapply Relation_Operators.rt_trans; [exact Hfst | exact Hsnd].
+    as [s_next [f_next [es_next [Hstep' Hsim']]]].
+  exists (hs', s_next, f_next, es_next). split; [exact Hstep' |].
+  split; [reflexivity | exact Hsim'].
 Qed.
 
 (* ── 5. Terminal transfer ─────────────────────────────────────────
@@ -2041,8 +1806,8 @@ Proof.
 Qed.
 
 (* ── 6. Frames with no locals ─────────────────────────────────────
-   [call_equiv] runs both sides from the *same* frame and requires both
-   to finish in that same frame.  The instantiation frame has no
+   [behavior] requires a call to finish in its initial frame.
+   Here both runs start in the same instantiation frame. It has no
    locals, and no rule changes the length of [f_locs] or the instance,
    so an empty frame stays empty and the two runs' final frames are
    literally equal.  Only r_local_set touches f_locs at all, and it
@@ -2098,7 +1863,7 @@ Qed.
    (values and [AI_invoke] are fixed points of [rel_e]), the empty
    frame agrees with itself, the simulation runs, terminal transfer
    turns the related result into an equal one, and [store_rel] gives
-   the [store_visible_eq] the specification asks for. *)
+   equal observations of the final stores. *)
 
 Lemma rel_es_invoke_args : forall phi K vs a,
   rel_es phi K (v_to_e_list vs ++ [AI_invoke a]) (v_to_e_list vs ++ [AI_invoke a]).
@@ -2114,7 +1879,7 @@ Lemma call_equiv_from_store_rel : forall s s_opt f,
   f_locs f = [] ->
   call_equiv s s_opt f f.
 Proof.
-  intros s s_opt f Hhost Hrel Hnil a vs hs hs' res Hterm.
+  intros s s_opt f Hhost Hrel Hnil a vs hs hs' res obs.
   assert (Hsim0 : sim_cfg_store empty (fun _ => False)
                     (hs, s, f, v_to_e_list vs ++ [AI_invoke a])
                     (hs, s_opt, f, v_to_e_list vs ++ [AI_invoke a])).
@@ -2122,7 +1887,7 @@ Proof.
     - apply rel_es_invoke_args.
     - apply frames_agree_empty_refl. }
   split.
-  { intros s' Hred.
+  { intros [Hterm [s' [Hred <-]]].
     destruct (sim_trans_store empty (fun _ => False) Hhost _ _ Hred _ Hsim0)
       as [c_o' [Hred_o Hsim']].
     destruct c_o' as [[[hs_o' s_opt'] f_o'] es_o'].
@@ -2130,8 +1895,9 @@ Proof.
     pose proof (rel_es_terminal _ _ _ _ Hrel' Hterm) as Heq. subst es_o'.
     pose proof (reduce_trans_frame_nil _ _ _ _ _ _ _ _ Hnil Hred_o) as Hf.
     subst f_o'.
-    exists s_opt'. split; [exact Hred_o | exact (proj2 Hst)]. }
-  { intros s_opt' Hred_o.
+    split; [exact Hterm |]. exists s_opt'. split; [exact Hred_o |].
+    exact (eq_sym (proj2 Hst)). }
+  { intros [Hterm [s_opt' [Hred_o <-]]].
     destruct (sim_trans_store_bwd empty (fun _ => False) Hhost _ _ Hred_o _ Hsim0)
       as [c' [Hred Hsim']].
     destruct c' as [[[hs_1 s'] f_src'] es_src'].
@@ -2139,18 +1905,15 @@ Proof.
     pose proof (rel_es_terminal_bwd _ _ _ _ Hrel' Hterm) as Heq. subst es_src'.
     pose proof (reduce_trans_frame_nil _ _ _ _ _ _ _ _ Hnil Hred) as Hf.
     subst f_src'.
-    exists s'. split; [exact Hred | exact (proj2 Hst)]. }
+    split; [exact Hterm |]. exists s'. split; [exact Hred |].
+    exact (proj2 Hst). }
 Qed.
 
 (* The unsupported module is returned untouched, so the two sides are
    the same store and the same frame. *)
 Lemma call_equiv_refl : forall s f, call_equiv s s f f.
 Proof.
-  intros s f a vs hs hs' res Hterm. split.
-  - intros s' Hred. exists s'. split; [exact Hred |].
-    repeat split; reflexivity.
-  - intros s_opt' Hred. exists s_opt'. split; [exact Hred |].
-    repeat split; reflexivity.
+  intros s f a vs hs hs' res obs. reflexivity.
 Qed.
 
 (* ── 8. The assembly ──────────────────────────────────────────────
@@ -2199,7 +1962,7 @@ Qed.
    that assumption off toplevel_spec.v and check it.
 
    [host_ignores_code] is the shape an embedder can check -- it mentions
-   only [store_visible_eq] -- and it is sufficient.  The bridge is the
+   only equality of [observe_store] -- and it is sufficient.  The bridge is the
    observation that if the host leaves [s_funcs] alone on both sides, then
    the [Forall2 funcinst_rel] half of [store_rel] survives the call
    unchanged, and the visible half is transported by assumption.
@@ -2217,14 +1980,14 @@ Proof.
     exists s_opt'. split; [exact Happ' |].
     split; [ rewrite He1; rewrite He2; exact Hf | exact Hvis' ].
   - intros hs s s_opt tf h vcs hs' s_opt' r [Hf Hvis] Happ.
-    destruct (Hsome _ _ _ _ _ _ _ _ _ (store_visible_eq_sym _ _ Hvis) Happ)
+    destruct (Hsome _ _ _ _ _ _ _ _ _ (eq_sym Hvis) Happ)
       as [s' [Happ' [Hvis' [He1 He2]]]].
     exists s'. split; [exact Happ' |].
     split; [ rewrite He1; rewrite He2; exact Hf
-           | apply store_visible_eq_sym; exact Hvis' ].
+           | exact (eq_sym Hvis') ].
   - intros hs s s_opt tf h vcs hs' [_ Hvis]. split.
     + intros H. exact (Hnone _ _ _ _ _ _ _ Hvis H).
-    + intros H. exact (Hnone _ _ _ _ _ _ _ (store_visible_eq_sym _ _ Hvis) H).
+    + intros H. exact (Hnone _ _ _ _ _ _ _ (eq_sym Hvis) H).
 Qed.
 
 (* The headline.  Its type is a single name from toplevel_spec.v, where

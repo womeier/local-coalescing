@@ -1,8 +1,6 @@
 (** Top-level correctness specification for the local-coalescing pass.
 
-    This file states the property, and nothing else: the [Prop]-valued
-    [Definition]s here are what a consumer reads.  Keeping them in their own
-    file kept the goalposts fixed while the proof was built up towards them.
+    Correctness means equality of observable terminal behaviors.
 
     It is now discharged.  [coalesce_module_correct_statement], at the
     bottom of this file, is the type of [coalesce_module_correct] in
@@ -82,27 +80,12 @@ Context `{hfc : host_function_class} `{memory : BlockUpdateMemory} `{ho : host}.
 Definition terminal (res : list administrative_instruction) : Prop :=
   (exists rvs, res = v_to_e_list rvs) \/ res = [AI_trap].
 
-(** The two stores can never be equal: [s_funcs] holds the code, and on the
-    optimized side it holds the coalesced bodies -- that is the point of the
-    pass.  So the relation between the final stores is equality on everything
-    a program can observe, and nothing about the code.
+(** Only [s_funcs] is omitted: it can contain coalesced function bodies. *)
+Definition observe_store (s : store_record) :=
+  (s_tables s, s_mems s, s_globals s, s_elems s, s_datas s).
 
-    Leaving the final stores unrelated instead (two independent existentials)
-    would be much too weak: the equivalence would constrain only the returned
-    value stack, and a pass that scribbled over linear memory would satisfy
-    it.  Memory and globals are the point; tables, elems and datas are equal
-    for the same reason and cost nothing to state. *)
-Definition store_visible_eq (s s_opt : store_record) : Prop :=
-  s_tables  s = s_tables  s_opt /\
-  s_mems    s = s_mems    s_opt /\
-  s_globals s = s_globals s_opt /\
-  s_elems   s = s_elems   s_opt /\
-  s_datas   s = s_datas   s_opt.
-
-(** Calling function address [a] with arguments [vs] behaves the same in the
-    two stores: whichever side reaches a finished thread [res], the other
-    reaches the same [res], with the same host state and a visibly equal
-    store.
+(** A call returns to its initial frame with a terminal result and a
+    specified observation of the final store.
 
     [res] must be restricted to [terminal] -- a value stack or a trap.
     That is not cosmetic.  Quantified over an arbitrary
@@ -114,41 +97,23 @@ Definition store_visible_eq (s s_opt : store_record) : Prop :=
     no counterpart in a store whose code says [local.set 0], so the
     unrestricted statement is unprovable exactly when the pass does something.
     A terminal [res] mentions no locals and no code, which is what lets the
-    rename map and the agreement relation stay out of the statement.
+    rename map and the agreement relation stay out of the statement. *)
+Definition behavior (s : store_record) (f : frame) (a : funcaddr)
+    (vs : list value) (hs hs' : host_state)
+    (res : list administrative_instruction) obs : Prop :=
+  terminal res /\
+  exists s',
+    reduce_trans (hs, s, f, v_to_e_list vs ++ [AI_invoke a])
+                 (hs', s', f, res) /\
+    observe_store s' = obs.
 
-    Stated as two implications rather than an [iff] so that each direction can
-    relate the *same* pair of final stores; an [iff] between two existentials
-    cannot say anything about the two witnesses.
-
-    [hs'] is shared between the two sides deliberately: it pins the host's
-    nondeterministic choices, which matters because [host_application] is a
-    relation (host.v:33) rather than a function. *)
+(** The same terminal outcomes are possible on both sides, even when the
+    host is nondeterministic. Sharing [obs] constrains the two existential
+    stores without requiring equality of their code. *)
 Definition call_equiv (s s_opt : store_record) (f f_opt : frame) : Prop :=
-  forall (a : funcaddr) (vs : list value) (hs hs' : host_state)
-         (res : list administrative_instruction),
-    terminal res ->
-    (forall s',
-       reduce_trans (hs, s, f, v_to_e_list vs ++ [AI_invoke a])
-                    (hs', s', f, res) ->
-       exists s_opt',
-         reduce_trans (hs, s_opt, f_opt, v_to_e_list vs ++ [AI_invoke a])
-                      (hs', s_opt', f_opt, res) /\
-         store_visible_eq s' s_opt')
-    /\
-    (forall s_opt',
-       reduce_trans (hs, s_opt, f_opt, v_to_e_list vs ++ [AI_invoke a])
-                    (hs', s_opt', f_opt, res) ->
-       exists s',
-         reduce_trans (hs, s, f, v_to_e_list vs ++ [AI_invoke a])
-                      (hs', s', f, res) /\
-         store_visible_eq s' s_opt').
-
-Lemma store_visible_eq_sym : forall s s',
-  store_visible_eq s s' -> store_visible_eq s' s.
-Proof.
-  intros s s' [Ht [Hm [Hg [He Hd]]]].
-  repeat split; symmetry; assumption.
-Qed.
+  forall a vs hs hs' res obs,
+    behavior s f a vs hs hs' res obs <->
+    behavior s_opt f_opt a vs hs hs' res obs.
 
 (** The goal.  Whenever the source module instantiates, so does the coalesced
     module, and every call into the result behaves identically. *)
@@ -182,15 +147,15 @@ Definition coalesce_module_correct_spec : Prop :=
     embedder can be asked to promise. *)
 Definition host_ignores_code : Prop :=
   (forall hs s1 s2 tf h vcs hs' r s1',
-     store_visible_eq s1 s2 ->
+     observe_store s1 = observe_store s2 ->
      host_application hs s1 tf h vcs hs' (Some (s1', r)) ->
      exists s2', host_application hs s2 tf h vcs hs' (Some (s2', r))
-              /\ store_visible_eq s1' s2'
+              /\ observe_store s1' = observe_store s2'
               /\ s_funcs s1' = s_funcs s1
               /\ s_funcs s2' = s_funcs s2)
   /\
   (forall hs s1 s2 tf h vcs hs',
-     store_visible_eq s1 s2 ->
+     observe_store s1 = observe_store s2 ->
      host_application hs s1 tf h vcs hs' None ->
      host_application hs s2 tf h vcs hs' None).
 

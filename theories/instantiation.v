@@ -96,7 +96,14 @@ Definition funcinst_rel (fi fi_opt : funcinst) : Prop :=
 (* Everything a program can observe is equal; only the code differs. *)
 Definition store_rel (s s_opt : store_record) : Prop :=
   List.Forall2 funcinst_rel (s_funcs s) (s_funcs s_opt) /\
-  store_visible_eq s s_opt.
+  observe_store s = observe_store s_opt.
+
+Lemma store_rel_globals : forall s t,
+  store_rel s t -> s_globals s = s_globals t.
+Proof.
+  intros s t [_ Hobs]. unfold observe_store in Hobs.
+  injection Hobs. intros. assumption.
+Qed.
 
 Lemma store_rel_lookup : forall s s_opt a fi,
   store_rel s s_opt ->
@@ -975,7 +982,7 @@ Proof.
         -- inversion Hall; subst. constructor.
            ++ exact (gen_func_instance_rel types inst f Hti ltac:(assumption)).
            ++ exact (IH ltac:(assumption)).
-    + repeat split; reflexivity.
+    + reflexivity.
 Qed.
 
 (* The globals' and elements' initializer expressions are untouched by
@@ -1163,7 +1170,7 @@ Lemma instantiate_globals_coalesce :
   instantiate_globals f_init hs s_end_opt (coalesce_module m) g_inits.
 Proof.
   intros C f_init hs s_end s_end_opt m g_inits Hsup Hrel Hconst Hg.
-  destruct Hrel as [_ [_ [_ [Hgl _]]]].
+  pose proof (store_rel_globals _ _ Hrel) as Hgl.
   assert (Hmg : mod_globals (coalesce_module m) = mod_globals m)
     by (unfold coalesce_module; rewrite Hsup; reflexivity).
   unfold instantiate_globals in *. rewrite Hmg. clear Hmg.
@@ -1185,7 +1192,7 @@ Lemma instantiate_elems_coalesce :
   instantiate_elems f_init hs s_end_opt (coalesce_module m) r_inits.
 Proof.
   intros C f_init hs s_end s_end_opt m r_inits Hsup Hrel Hconst He.
-  destruct Hrel as [_ [_ [_ [Hgl _]]]].
+  pose proof (store_rel_globals _ _ Hrel) as Hgl.
   assert (Hme : mod_elems (coalesce_module m) = mod_elems m)
     by (unfold coalesce_module; rewrite Hsup; reflexivity).
   unfold instantiate_elems in *. rewrite Hme. clear Hme.
