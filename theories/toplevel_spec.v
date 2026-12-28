@@ -84,13 +84,6 @@ Definition terminal (res : list administrative_instruction) : Prop :=
 Definition observe_store (s : store_record) :=
   (s_tables s, s_mems s, s_globals s, s_elems s, s_datas s).
 
-Definition store_visible_eq (s s_opt : store_record) : Prop :=
-  s_tables  s = s_tables  s_opt /\
-  s_mems    s = s_mems    s_opt /\
-  s_globals s = s_globals s_opt /\
-  s_elems   s = s_elems   s_opt /\
-  s_datas   s = s_datas   s_opt.
-
 (** A call returns to its initial frame with a terminal result and a
     specified observation of the final store.
 
@@ -121,13 +114,6 @@ Definition call_equiv (s s_opt : store_record) (f f_opt : frame) : Prop :=
   forall a vs hs hs' res obs,
     behavior s f a vs hs hs' res obs <->
     behavior s_opt f_opt a vs hs hs' res obs.
-
-Lemma store_visible_eq_sym : forall s s',
-  store_visible_eq s s' -> store_visible_eq s' s.
-Proof.
-  intros s s' [Ht [Hm [Hg [He Hd]]]].
-  repeat split; symmetry; assumption.
-Qed.
 
 (** The goal.  Whenever the source module instantiates, so does the coalesced
     module, and every call into the result behaves identically. *)
@@ -161,15 +147,15 @@ Definition coalesce_module_correct_spec : Prop :=
     embedder can be asked to promise. *)
 Definition host_ignores_code : Prop :=
   (forall hs s1 s2 tf h vcs hs' r s1',
-     store_visible_eq s1 s2 ->
+     observe_store s1 = observe_store s2 ->
      host_application hs s1 tf h vcs hs' (Some (s1', r)) ->
      exists s2', host_application hs s2 tf h vcs hs' (Some (s2', r))
-              /\ store_visible_eq s1' s2'
+              /\ observe_store s1' = observe_store s2'
               /\ s_funcs s1' = s_funcs s1
               /\ s_funcs s2' = s_funcs s2)
   /\
   (forall hs s1 s2 tf h vcs hs',
-     store_visible_eq s1 s2 ->
+     observe_store s1 = observe_store s2 ->
      host_application hs s1 tf h vcs hs' None ->
      host_application hs s2 tf h vcs hs' None).
 

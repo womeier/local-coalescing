@@ -76,10 +76,8 @@ Context `{hfc : host_function_class} `{memory : BlockUpdateMemory} `{ho : host}.
 Lemma store_rel_shape : forall s s_opt,
   store_rel s s_opt -> s_opt = with_funcs s (s_funcs s_opt).
 Proof.
-  intros s s_opt [_ [Ht [Hm [Hg [He Hd]]]]].
-  unfold with_funcs.
-  rewrite Ht. rewrite Hm. rewrite Hg. rewrite He. rewrite Hd.
-  destruct s_opt. reflexivity.
+  intros s s_opt [_ Hobs]. destruct s, s_opt.
+  simpl in Hobs. injection Hobs. intros. subst. reflexivity.
 Qed.
 
 Ltac wf_proj := cbn [s_funcs s_tables s_mems s_globals s_elems s_datas] in *.
@@ -206,7 +204,7 @@ Lemma store_rel_keep : forall s fs s',
 Proof.
   intros s fs s' [Hf _] Heq. split.
   - cbn [s_funcs]. rewrite Heq. exact Hf.
-  - repeat split; reflexivity.
+  - reflexivity.
 Qed.
 
 (* Ltac defined inside a Section does not survive it, so this is the
@@ -1386,9 +1384,7 @@ Qed.
 Lemma store_rel_shape_l : forall s s_opt,
   store_rel s s_opt -> with_funcs s_opt (s_funcs s) = s.
 Proof.
-  intros s s_opt [_ [Ht [Hm [Hg [He Hd]]]]].
-  unfold with_funcs.
-  rewrite <- Ht. rewrite <- Hm. rewrite <- Hg. rewrite <- He. rewrite <- Hd.
+  intros s s_opt Hrel. rewrite (store_rel_shape _ _ Hrel).
   destruct s. reflexivity.
 Qed.
 
@@ -1400,7 +1396,7 @@ Lemma store_rel_keep_bwd : forall s_opt fs s_opt',
 Proof.
   intros s_opt fs s_opt' [Hf _] Heq. split.
   - cbn [s_funcs] in *. rewrite Heq. exact Hf.
-  - repeat split; reflexivity.
+  - reflexivity.
 Qed.
 
 Lemma reduce_call_indirect_success_bwd :
@@ -1869,13 +1865,6 @@ Qed.
    turns the related result into an equal one, and [store_rel] gives
    equal observations of the final stores. *)
 
-Lemma store_rel_observe : forall s t,
-  store_rel s t -> observe_store s = observe_store t.
-Proof.
-  intros s t [_ [Ht [Hm [Hg [He Hd]]]]].
-  unfold observe_store. rewrite Ht. rewrite Hm. rewrite Hg. rewrite He. now rewrite Hd.
-Qed.
-
 Lemma rel_es_invoke_args : forall phi K vs a,
   rel_es phi K (v_to_e_list vs ++ [AI_invoke a]) (v_to_e_list vs ++ [AI_invoke a]).
 Proof.
@@ -1907,7 +1896,7 @@ Proof.
     pose proof (reduce_trans_frame_nil _ _ _ _ _ _ _ _ Hnil Hred_o) as Hf.
     subst f_o'.
     split; [exact Hterm |]. exists s_opt'. split; [exact Hred_o |].
-    symmetry. exact (store_rel_observe _ _ Hst). }
+    exact (eq_sym (proj2 Hst)). }
   { intros [Hterm [s_opt' [Hred_o <-]]].
     destruct (sim_trans_store_bwd empty (fun _ => False) Hhost _ _ Hred_o _ Hsim0)
       as [c' [Hred Hsim']].
@@ -1917,7 +1906,7 @@ Proof.
     pose proof (reduce_trans_frame_nil _ _ _ _ _ _ _ _ Hnil Hred) as Hf.
     subst f_src'.
     split; [exact Hterm |]. exists s'. split; [exact Hred |].
-    exact (store_rel_observe _ _ Hst). }
+    exact (proj2 Hst). }
 Qed.
 
 (* The unsupported module is returned untouched, so the two sides are
@@ -1973,7 +1962,7 @@ Qed.
    that assumption off toplevel_spec.v and check it.
 
    [host_ignores_code] is the shape an embedder can check -- it mentions
-   only [store_visible_eq] -- and it is sufficient.  The bridge is the
+   only equality of [observe_store] -- and it is sufficient.  The bridge is the
    observation that if the host leaves [s_funcs] alone on both sides, then
    the [Forall2 funcinst_rel] half of [store_rel] survives the call
    unchanged, and the visible half is transported by assumption.
@@ -1991,14 +1980,14 @@ Proof.
     exists s_opt'. split; [exact Happ' |].
     split; [ rewrite He1; rewrite He2; exact Hf | exact Hvis' ].
   - intros hs s s_opt tf h vcs hs' s_opt' r [Hf Hvis] Happ.
-    destruct (Hsome _ _ _ _ _ _ _ _ _ (store_visible_eq_sym _ _ Hvis) Happ)
+    destruct (Hsome _ _ _ _ _ _ _ _ _ (eq_sym Hvis) Happ)
       as [s' [Happ' [Hvis' [He1 He2]]]].
     exists s'. split; [exact Happ' |].
     split; [ rewrite He1; rewrite He2; exact Hf
-           | apply store_visible_eq_sym; exact Hvis' ].
+           | exact (eq_sym Hvis') ].
   - intros hs s s_opt tf h vcs hs' [_ Hvis]. split.
     + intros H. exact (Hnone _ _ _ _ _ _ _ Hvis H).
-    + intros H. exact (Hnone _ _ _ _ _ _ _ (store_visible_eq_sym _ _ Hvis) H).
+    + intros H. exact (Hnone _ _ _ _ _ _ _ (eq_sym Hvis) H).
 Qed.
 
 (* The headline.  Its type is a single name from toplevel_spec.v, where
