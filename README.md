@@ -61,8 +61,6 @@ Definition coalesce_module_correct_statement : Prop :=
 ```
 
 Sharing `obs` lets the final stores differ in function code only.
-`call_equiv_iff` proves this formulation equivalent to matching each terminal
-run in either direction with a run whose final store satisfies `store_visible_eq`.
 
 - **`host_ignores_code`** - a call to an imported host function neither reads
   the code section nor changes it. `host_application` is an arbitrary *relation*

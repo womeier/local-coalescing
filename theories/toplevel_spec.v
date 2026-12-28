@@ -1,7 +1,6 @@
 (** Top-level correctness specification for the local-coalescing pass.
 
-    This file states the property and connects observable terminal
-    behaviors to the two simulation obligations used in the proof.
+    Correctness means equality of observable terminal behaviors.
 
     It is now discharged.  [coalesce_module_correct_statement], at the
     bottom of this file, is the type of [coalesce_module_correct] in
@@ -92,14 +91,6 @@ Definition store_visible_eq (s s_opt : store_record) : Prop :=
   s_elems   s = s_elems   s_opt /\
   s_datas   s = s_datas   s_opt.
 
-Lemma observe_store_eq_iff : forall s t,
-  observe_store s = observe_store t <-> store_visible_eq s t.
-Proof.
-  intros s t. unfold observe_store, store_visible_eq. split.
-  - intro H. injection H. intros. repeat split; assumption.
-  - intros [Ht [Hm [Hg [He Hd]]]]. now rewrite Ht, Hm, Hg, He, Hd.
-Qed.
-
 (** A call returns to its initial frame with a terminal result and a
     specified observation of the final store.
 
@@ -130,54 +121,6 @@ Definition call_equiv (s s_opt : store_record) (f f_opt : frame) : Prop :=
   forall a vs hs hs' res obs,
     behavior s f a vs hs hs' res obs <->
     behavior s_opt f_opt a vs hs hs' res obs.
-
-(** Recover the two simulation obligations by choosing the observation
-    of the given run's final store. *)
-Lemma call_equiv_iff : forall s s_opt f f_opt,
-  call_equiv s s_opt f f_opt <->
-  forall (a : funcaddr) (vs : list value) (hs hs' : host_state)
-         (res : list administrative_instruction),
-    terminal res ->
-    (forall s',
-       reduce_trans (hs, s, f, v_to_e_list vs ++ [AI_invoke a])
-                    (hs', s', f, res) ->
-       exists s_opt',
-         reduce_trans (hs, s_opt, f_opt, v_to_e_list vs ++ [AI_invoke a])
-                      (hs', s_opt', f_opt, res) /\
-         store_visible_eq s' s_opt')
-    /\
-    (forall s_opt',
-       reduce_trans (hs, s_opt, f_opt, v_to_e_list vs ++ [AI_invoke a])
-                    (hs', s_opt', f_opt, res) ->
-       exists s',
-         reduce_trans (hs, s, f, v_to_e_list vs ++ [AI_invoke a])
-                      (hs', s', f, res) /\
-         store_visible_eq s' s_opt').
-Proof.
-  intros s s_opt f f_opt. split.
-  - intros H a vs hs hs' res Hterm. split.
-    + intros s' Hred.
-      destruct (proj1 (H a vs hs hs' res (observe_store s'))
-        (conj Hterm (ex_intro _ s' (conj Hred eq_refl))))
-        as [_ [t [Hrun Heq]]].
-      exists t. split; [exact Hrun |].
-      apply observe_store_eq_iff. symmetry. exact Heq.
-    + intros t Hred.
-      destruct (proj2 (H a vs hs hs' res (observe_store t))
-        (conj Hterm (ex_intro _ t (conj Hred eq_refl))))
-        as [_ [s' [Hrun Heq]]].
-      exists s'. split; [exact Hrun |].
-      apply observe_store_eq_iff. exact Heq.
-  - intros H a vs hs hs' res obs. split.
-    + intros [Hterm [s' [Hred <-]]].
-      destruct (proj1 (H a vs hs hs' res Hterm) s' Hred) as [t [Hrun Hvis]].
-      split; [exact Hterm |]. exists t. split; [exact Hrun |].
-      symmetry. apply observe_store_eq_iff. exact Hvis.
-    + intros [Hterm [t [Hred <-]]].
-      destruct (proj2 (H a vs hs hs' res Hterm) t Hred) as [s' [Hrun Hvis]].
-      split; [exact Hterm |]. exists s'. split; [exact Hrun |].
-      apply observe_store_eq_iff. exact Hvis.
-Qed.
 
 Lemma store_visible_eq_sym : forall s s',
   store_visible_eq s s' -> store_visible_eq s' s.

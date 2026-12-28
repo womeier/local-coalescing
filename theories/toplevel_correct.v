@@ -1867,7 +1867,14 @@ Qed.
    (values and [AI_invoke] are fixed points of [rel_e]), the empty
    frame agrees with itself, the simulation runs, terminal transfer
    turns the related result into an equal one, and [store_rel] gives
-   the [store_visible_eq] required by [call_equiv_iff]. *)
+   equal observations of the final stores. *)
+
+Lemma store_rel_observe : forall s t,
+  store_rel s t -> observe_store s = observe_store t.
+Proof.
+  intros s t [_ [Ht [Hm [Hg [He Hd]]]]].
+  unfold observe_store. rewrite Ht. rewrite Hm. rewrite Hg. rewrite He. now rewrite Hd.
+Qed.
 
 Lemma rel_es_invoke_args : forall phi K vs a,
   rel_es phi K (v_to_e_list vs ++ [AI_invoke a]) (v_to_e_list vs ++ [AI_invoke a]).
@@ -1883,8 +1890,7 @@ Lemma call_equiv_from_store_rel : forall s s_opt f,
   f_locs f = [] ->
   call_equiv s s_opt f f.
 Proof.
-  intros s s_opt f Hhost Hrel Hnil. apply call_equiv_iff.
-  intros a vs hs hs' res Hterm.
+  intros s s_opt f Hhost Hrel Hnil a vs hs hs' res obs.
   assert (Hsim0 : sim_cfg_store empty (fun _ => False)
                     (hs, s, f, v_to_e_list vs ++ [AI_invoke a])
                     (hs, s_opt, f, v_to_e_list vs ++ [AI_invoke a])).
@@ -1892,7 +1898,7 @@ Proof.
     - apply rel_es_invoke_args.
     - apply frames_agree_empty_refl. }
   split.
-  { intros s' Hred.
+  { intros [Hterm [s' [Hred <-]]].
     destruct (sim_trans_store empty (fun _ => False) Hhost _ _ Hred _ Hsim0)
       as [c_o' [Hred_o Hsim']].
     destruct c_o' as [[[hs_o' s_opt'] f_o'] es_o'].
@@ -1900,8 +1906,9 @@ Proof.
     pose proof (rel_es_terminal _ _ _ _ Hrel' Hterm) as Heq. subst es_o'.
     pose proof (reduce_trans_frame_nil _ _ _ _ _ _ _ _ Hnil Hred_o) as Hf.
     subst f_o'.
-    exists s_opt'. split; [exact Hred_o | exact (proj2 Hst)]. }
-  { intros s_opt' Hred_o.
+    split; [exact Hterm |]. exists s_opt'. split; [exact Hred_o |].
+    symmetry. exact (store_rel_observe _ _ Hst). }
+  { intros [Hterm [s_opt' [Hred_o <-]]].
     destruct (sim_trans_store_bwd empty (fun _ => False) Hhost _ _ Hred_o _ Hsim0)
       as [c' [Hred Hsim']].
     destruct c' as [[[hs_1 s'] f_src'] es_src'].
@@ -1909,7 +1916,8 @@ Proof.
     pose proof (rel_es_terminal_bwd _ _ _ _ Hrel' Hterm) as Heq. subst es_src'.
     pose proof (reduce_trans_frame_nil _ _ _ _ _ _ _ _ Hnil Hred) as Hf.
     subst f_src'.
-    exists s'. split; [exact Hred | exact (proj2 Hst)]. }
+    split; [exact Hterm |]. exists s'. split; [exact Hred |].
+    exact (store_rel_observe _ _ Hst). }
 Qed.
 
 (* The unsupported module is returned untouched, so the two sides are
