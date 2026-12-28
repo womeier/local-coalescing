@@ -5,7 +5,7 @@
 
 (executables
  (names main main_timed)
- (public_names wasm-opt-cert -)
+ (public_names wasm-opt-cert wasm-opt-cert-timed)
  (package rocq-wasm-opt-cert)
  (flags :standard -w -a)
  (libraries unix)
