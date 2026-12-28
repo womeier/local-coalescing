@@ -32,6 +32,49 @@ sha_wat_diff_ci:
     result/bin/wasm-opt-cert examples/sha.wasm examples/sha_opt.wasm
     python3 examples/wat_diff.py examples/sha.wasm examples/sha_opt.wasm
 
+certirocq_ci binaries:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    shopt -s failglob
+    inputs="{{binaries}}"
+    out=$(mktemp -d)
+    trap 'rm -rf "$out"' EXIT
+
+    # color needs a larger parser stack and sm_gauss_nat needs a larger V8 stack.
+    ulimit -s unlimited
+    run() {
+        if ! node --stack-size=262144 "$inputs/../../run-node.js" "$1" "$2" > "$out/log"; then
+            cat "$out/log" >&2
+            exit 1
+        fi
+        # Ignore the runner's timing summary.
+        sed '/^Benchmark /d' "$out/log"
+    }
+
+    echo '| Input | Parsing | Coalescing | Total wall time |'
+    echo '|---|---:|---:|---:|'
+    for input in "$inputs"/*.wasm; do
+        file=${input##*/}
+        program=${file#CertiRocq.Tests.wasm.tests.}
+        program=${program%.wasm}
+        start=$EPOCHREALTIME
+        result/bin/wasm-opt-cert-timed "$input" "$out/$file" > "$out/timings"
+        end=$EPOCHREALTIME
+        wasm-tools validate "$out/$file"
+        run "$inputs" "$program" > "$out/before"
+        run "$out" "$program" > "$out/after"
+        grep -q '^====> .' "$out/before"
+        cmp "$out/before" "$out/after"
+        awk -v name="$program" -v start="$start" -v end="$end" '
+            function seconds(t) { return t < 0.1 ? "<0.1" : sprintf("%.1f", t) }
+            $1 == "parse"    { parsing = $2 + 0 }
+            $1 == "coalesce" { coalescing = $2 + 0 }
+            END {
+                printf "| %s | %s | %s | %s |\n", name, seconds(parsing), seconds(coalescing), seconds(end - start)
+            }
+        ' "$out/timings"
+    done
+
 clean:
     dune clean
 

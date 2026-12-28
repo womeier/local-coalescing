@@ -30,11 +30,24 @@ jobs:
           cachix use coq-community
           cachix use math-comp
 
-      # Build the OCaml extraction and push it to Cachix
       - name: Nix build
-        run: |
-          nix build
-          cachix push womeier result
+        run: nix build
+
+      - name: Push to Cachix
+        if: github.event_name == 'push'
+        run: cachix push womeier result
+
+      - name: Check out CertiRocq benchmarks and Node runner
+        uses: actions/checkout@v7
+        with:
+          repository: womeier/certicoqwasm-testing
+          ref: 923b709ece8d9516eb933f799cbd81d15d947231
+          path: certicoqwasm-testing
+          persist-credentials: false
+          sparse-checkout: evaluation/binaries/upstream-main-dec-04-26
+
+      - name: Compare original and optimized CertiRocq results
+        run: nix develop .#ci --command just certirocq_ci certicoqwasm-testing/evaluation/binaries/upstream-main-dec-04-26
 
       # Build and push dev environment to Cachix
       # - name: Build and push dev environment
